@@ -1950,6 +1950,13 @@ def test_a_version_published_by_another_run_and_deleted_never_comes_back_through
         ("it ended before its draft job", release_row(701), {1: drafted("skipped", **NEVER_RAN)}, True),
         ("it was cancelled before its draft job had a runner", release_row(701), {1: drafted("cancelled", **NEVER_RAN)}, True),
         ("it waits for this one to end", release_row(701, status="pending"), {}, True),
+        # Read on GitHub, 2026-12-12: a run cancelled while it waited its turn is finished, cancelled, and lists no job at all.
+        ("it was cancelled while it waited its turn", release_row(701) | {"conclusion": "cancelled"}, {}, True),
+        ("it waited again and was cancelled, but had got there", release_row(701, attempt=2) | {"conclusion": "cancelled"},
+         {1: drafted("success", **RAN)}, False),
+        ("it was cancelled, and an attempt before lists no jobs", release_row(701, attempt=2) | {"conclusion": "cancelled"},
+         {2: drafted("skipped", **NEVER_RAN)}, False),
+        ("it failed and lists no jobs", release_row(701) | {"conclusion": "failure"}, {}, False),
         ("it is another version's", release_row(701, tag="v0.1.9"), {1: drafted("success", **RAN)}, True),
     ]
     published = 0
@@ -1968,7 +1975,7 @@ def test_a_version_published_by_another_run_and_deleted_never_comes_back_through
         assert fake.releases[done["id"]]["draft"] is (not publishes) and bool(fake.patches) is publishes, label
         assert publishes or "701" in printed, (label, printed)  # the refusal names the other run
         published += publishes
-    assert published == 4 and len(rows) == 13
+    assert published == 5 and len(rows) == 17
     # The first attempt of a run looks too, and jobs that cannot be read are a refusal.
     for number, unreadable in enumerate((False, True)):
         folder = tmp_path / f"first-{number}"

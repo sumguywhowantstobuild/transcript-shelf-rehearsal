@@ -1078,7 +1078,8 @@ def check_no_other_draft(api: Api, run_id: object, attempt: object, draft_attemp
 
     another release run of this version (the runs are titled ``Release <tag>``) had, or may have had, a runner for its draft job,
     in any attempt: it may have published, or a person its draft. A run that ended before its draft does not count, nor does the
-    latest attempt of one that is not finished: one run per tag goes at a time, so it waits for this one and judges itself.
+    latest attempt of one that is not finished: one run per tag goes at a time, so it waits for this one and judges itself. One
+    cancelled while it waited lists no jobs at all, and did nothing.
 
     What cannot be read is a refusal, and so is a list that does not hold this very run."""
     if not all(pattern.fullmatch(str(value)) for pattern, value in ((_RUN_ID, run_id), (_RUN_ATTEMPT, attempt), (_RUN_ATTEMPT, draft_attempt))) \
@@ -1106,6 +1107,8 @@ def check_no_other_draft(api: Api, run_id: object, attempt: object, draft_attemp
         finished = int(last) if run.get("status") == "completed" else int(last) - 1
         for number in range(1, finished + 1):
             jobs = api.list(f"actions/runs/{other}/attempts/{number}/jobs", "jobs")
+            if not jobs and number == int(last) and run.get("conclusion") == "cancelled":
+                continue
             if not jobs:
                 raise Refused(f"release run {other} for {tag} lists no jobs for attempt {number}, so it cannot be told whether it made a "
                               f"draft, {by_hand}")
