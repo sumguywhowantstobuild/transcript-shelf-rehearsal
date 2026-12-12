@@ -686,7 +686,9 @@ def test_the_release_workflow_runs_the_pieces_in_the_order_the_plan_names():
     assert "sha256sum --check --strict" in notes_check["run"]
     assert make["env"]["NOTES_FILE"] == notes_check["env"]["NOTES"]
     assert steps.index(notes_check) < steps.index(make) and steps.index(notes_check) > step_index(draft, "Check the guard is the file")
-    assert draft["outputs"] == {"draft-id": "${{ steps.draft.outputs.draft-id }}"} and make["id"] == "draft"
+    assert draft["outputs"] == {"draft-id": "${{ steps.draft.outputs.draft-id }}",
+                                "draft-attempt": "${{ steps.draft.outputs.draft-attempt }}"} and make["id"] == "draft"
+    assert draft["name"] == guard().DRAFT_JOB_NAME  # the name the guard looks for in other runs and earlier attempts
     assert "bundles" not in json.dumps(draft).lower()  # the installer and its sidecar are the draft's two files
     attest = jobs["attest"]
     assert [s["uses"].split("@")[0] for s in steps_of(attest) if "uses" in s].count("actions/attest") == 2
@@ -1054,7 +1056,8 @@ def publish_problems(workflow: dict) -> list[str]:
         found.append("the second step is not the guard's digest check")
     expected = {"GUARD": "${{ runner.temp }}/guard/release_guard.py", "GITHUB_TOKEN": "${{ github.token }}", "GH_TOKEN": "${{ github.token }}",
                 "RELEASE_ON_MERGE": "${{ vars.RELEASE_ON_MERGE }}", "TAG_EXISTED": "${{ needs.authorize.outputs.tag-existed }}",
-                "RELEASE_ID": "${{ needs.draft.outputs.draft-id }}", "TAG": "${{ needs.authorize.outputs.tag }}",
+                "RELEASE_ID": "${{ needs.draft.outputs.draft-id }}", "DRAFT_ATTEMPT": "${{ needs.draft.outputs.draft-attempt }}",
+                "TAG": "${{ needs.authorize.outputs.tag }}",
                 "SOURCE": "${{ needs.authorize.outputs.source }}", "VERSION": "${{ needs.authorize.outputs.version }}",
                 "EXPECTED_SHA256": "${{ needs.build.outputs.sha256 }}", "WORK_DIR": "${{ runner.temp }}/published"}
     if run.get("run", "").strip() != 'python3 "$GUARD" publish' or run.get("env") != expected or "if" in run or run.get("continue-on-error"):
@@ -1091,12 +1094,13 @@ def test_publish_has_no_checkout_and_checks_the_guard_first():
         "the token for the whole job": lambda w: w["jobs"]["publish"].update({"env": {"GITHUB_TOKEN": "${{ github.token }}"}}),
         "gh's token left out": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].pop("GH_TOKEN"),
         "the draft's id left out": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].pop("RELEASE_ID"),
+        "this attempt given as the draft's": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].update({"DRAFT_ATTEMPT": "${{ github.run_attempt }}"}),
         "the tag from the input": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].update({"TAG": "${{ inputs.tag }}"}),
         "another command": lambda w: w["jobs"]["publish"]["steps"][-1].update({"run": 'python3 "$GUARD" draft'}),
         "gh release publish in a shell": lambda w: w["jobs"]["publish"]["steps"][-1].update({"run": 'gh release edit "$TAG" --draft=false'}),
         "a failure that passes": lambda w: w["jobs"]["publish"]["steps"][-1].update({"continue-on-error": True}),
         "a step after it": lambda w: w["jobs"]["publish"]["steps"].append({"run": "echo done"}),
-    }, publish_problems) == 25
+    }, publish_problems) == 26
     # The one place that says a release is public is the guard's one call, not a command of the workflow.
     assert "gh release" not in RELEASE.read_text(encoding="utf-8") and "--draft=false" not in RELEASE.read_text(encoding="utf-8")
 
@@ -1175,7 +1179,7 @@ def gate_name_problems(workflow: dict) -> list[str]:
         ("push", "refs/heads/main", "", "CI gate"),  # main's own push run: the one the release looks for
         ("push", "refs/tags/v0.2.0", "", "CI gate"),
         ("pull_request", "refs/pull/4/merge", "main", "CI gate"),  # the pull request's run, which tests the installer
-        ("pull_request", "refs/pull/4/merge", "feature", "CI gate"),  # no rule asks for the check there, so it keeps its name
+        ("pull_request", "refs/pull/4/merge", "feature", "Branch checks"),  # it skips the installer, and its base can be changed to main later
         ("workflow_dispatch", "refs/heads/feature", "", "CI gate"),
         ("workflow_dispatch", "refs/heads/main", "", "CI gate"),
     ]
@@ -1184,6 +1188,9 @@ def gate_name_problems(workflow: dict) -> list[str]:
         got = evaluate(name, event_name=event, ref=ref, base_ref=base) if "${{" in name else name  # a plain name is every run's
         if got != expected:
             found.append(f"{event} on {ref} (into {base or 'nothing'}) is called {got!r}, expected {expected!r}")
+        # A pull request's check stays on its commit, so one that skipped the installer is never `CI gate`.
+        if event == "pull_request" and got == "CI gate" and not evaluate(installer, event_name=event, ref=ref, base_ref=base):
+            found.append(f"{event} on {ref} (into {base}) is called {got!r} without testing the installer")
         # Every run that tests the installer on a branch the rule guards is `CI gate`: the name never hides a tested one.
         if bool(evaluate(installer, event_name=event, ref=ref, base_ref=base)) and got != "CI gate":
             found.append(f"{event} on {ref} tests the installer but is called {got!r}")
@@ -1216,8 +1223,10 @@ def test_only_a_run_that_tests_the_installer_is_called_ci_gate():
             {"name": "${{ github.event_name == 'push' && github.ref == 'refs/heads/other' && 'Branch checks' || 'CI gate' }}"}),
         "a start by hand called the new name": lambda w: w["jobs"]["gate"].update(
             {"name": "${{ github.event_name != 'pull_request' && github.ref != 'refs/heads/main' && 'Branch checks' || 'CI gate' }}"}),
+        "a pull request into another branch called the old name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'Branch checks' || 'CI gate' }}"}),
         "the installer runs on branch pushes too": lambda w: w["jobs"]["installer"].update({"if": "github.event_name != ''"}),
-    }, gate_name_problems) == 8
+    }, gate_name_problems) == 9
     # Everything else about the gate is as it was: it still waits for every job, runs always, and its script is the one decision.
     gate = workflow["jobs"]["gate"]
     assert gate["if"] == "always()" and sorted(gate["needs"]) == sorted(name for name in workflow["jobs"] if name != "gate")

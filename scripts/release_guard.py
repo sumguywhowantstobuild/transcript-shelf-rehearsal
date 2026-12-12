@@ -24,7 +24,8 @@ check first, in the jobs that hold rights (which have no checkout of the reposit
                             again and compared; any failure deletes only the draft this run made
     discard-draft           deletes the draft this run recorded, only while it is still a draft (the job's clean-up)
     publish                 the one step that makes a release public, as a pre-release: only while the switch is on, when the tag
-                            did not exist as the run began, and when no earlier attempt of the run started a publish job; the
+                            did not exist as the run began, when no earlier attempt of the run started a publish job or finished
+                            another draft, and when no other release run of the version got as far as its draft; the
                             draft's files are downloaded again and checked against the build, GitHub and both statements; then
                             one call, and the release is read back. Nothing is ever deleted or changed back after that call
     start-site              starts the download page's build (site.yml) on main
@@ -67,7 +68,9 @@ SITE_WORKFLOW_FILE = "site.yml"
 STARTABLE = (RELEASE_WORKFLOW_FILE, SITE_WORKFLOW_FILE)  # the only workflows this guard starts
 VERSION_FILE = "src/transcript_shelf/_version.py"
 CHANGELOG_FILE = "CHANGELOG.md"
-# The name of release.yml's `publish` job as GitHub's API lists it (tests/test_workflows.py checks the workflow says the same).
+# The names of release.yml's `draft` and `publish` jobs as GitHub's API lists them (tests/test_workflows.py checks the workflow
+# says the same).
+DRAFT_JOB_NAME = "Make the draft release"
 PUBLISH_JOB_NAME = "Publish the pre-release"
 # What the one publishing call says: no longer a draft, still a pre-release, and never the latest release (promoting it is a
 # person's click).
@@ -1066,6 +1069,54 @@ def check_no_earlier_publish(api: Api, run_id: object, attempt: object) -> None:
                               f"it should go out")
 
 
+def check_no_other_draft(api: Api, run_id: object, attempt: object, draft_attempt: object, tag: str) -> None:
+    """A re-run also keeps the first job's answer that the tag was not there, so a version that went public some other way and was
+    pulled back since could come back through a run that never published it. Two ways are closed here, by what GitHub lists:
+
+    an earlier attempt of this run finished a draft, and this one is another (``draft_attempt`` is the attempt that made the
+    draft to publish): a person may have published the earlier one and deleted it. A draft that was cut off does not count.
+
+    another release run of this version (the runs are titled ``Release <tag>``) had, or may have had, a runner for its draft job,
+    in any attempt: it may have published, or a person its draft. A run that ended before its draft does not count, nor does the
+    latest attempt of one that is not finished: one run per tag goes at a time, so it waits for this one and judges itself. One
+    cancelled while it waited lists no jobs at all, and did nothing.
+
+    What cannot be read is a refusal, and so is a list that does not hold this very run."""
+    if not all(pattern.fullmatch(str(value)) for pattern, value in ((_RUN_ID, run_id), (_RUN_ATTEMPT, attempt), (_RUN_ATTEMPT, draft_attempt))) \
+            or int(draft_attempt) > int(attempt):
+        raise Refused("the workflow run's id and attempt, and the attempt its draft is from, must be numbers, the last no higher than "
+                      "the attempt")
+    by_hand = "so this run ends at its draft: look at the releases on GitHub, and publish the draft by hand only if it should go out"
+    for earlier in range(1, int(draft_attempt)):
+        for job in api.list(f"actions/runs/{run_id}/attempts/{earlier}/jobs", "jobs"):
+            if _is_object(job) and job.get("name") == DRAFT_JOB_NAME and job.get("conclusion") == "success":
+                raise Refused(f"attempt {earlier} of this run already finished a draft for {tag}, which may have been public and pulled "
+                              f"back since, {by_hand}")
+    title = f"Release {tag}"
+    same = [run for run in api.list(f"actions/workflows/{RELEASE_WORKFLOW_FILE}/runs", "workflow_runs")
+            if _is_object(run) and run.get("display_title") == title]
+    if not any(run.get("id") == int(run_id) for run in same):
+        raise Refused(f"GitHub's list of release runs does not list this run ({run_id}) for {tag}, so it cannot be told whether another "
+                      f"one published it")
+    for run in same:
+        other, last = run.get("id"), run.get("run_attempt")
+        if other == int(run_id):
+            continue
+        if _RUN_ID.fullmatch(str(other)) is None or _RUN_ATTEMPT.fullmatch(str(last)) is None:
+            raise Refused(f"another release run for {tag} ({_show(str(other))}) gives no attempt that can be read, {by_hand}")
+        finished = int(last) if run.get("status") == "completed" else int(last) - 1
+        for number in range(1, finished + 1):
+            jobs = api.list(f"actions/runs/{other}/attempts/{number}/jobs", "jobs")
+            if not jobs and number == int(last) and run.get("conclusion") == "cancelled":
+                continue
+            if not jobs:
+                raise Refused(f"release run {other} for {tag} lists no jobs for attempt {number}, so it cannot be told whether it made a "
+                              f"draft, {by_hand}")
+            if any(_is_object(job) and job.get("name") == DRAFT_JOB_NAME and not _never_ran(job) for job in jobs):
+                raise Refused(f"another release run for {tag} (run {other}, attempt {number}) got as far as its draft, which may have been "
+                              f"public and pulled back since, {by_hand}")
+
+
 def _unreadable(unclear: str, error: object) -> Refused:
     return Refused(f"the publish call was sent{f' (it gave no clear answer: {unclear})' if unclear else ''}, and the release could not be "
                    f"read afterwards ({error}); it may be public: look at it on GitHub; nothing was changed back")
@@ -1262,7 +1313,7 @@ def _cmd_draft(env: dict, transport, run_gh) -> None:
                            installer_dir=_need(env, "INSTALLER_DIR"), id_file=_need(env, "DRAFT_ID_FILE"),
                            notes=_read_notes(_need(env, "NOTES_FILE")))
     _say(result["summary"])
-    _outputs(env, {"draft-id": str(result["id"]), "sha256": result["sha256"]})
+    _outputs(env, {"draft-id": str(result["id"]), "draft-attempt": _need(env, "GITHUB_RUN_ATTEMPT"), "sha256": result["sha256"]})
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", newline="\n") as out:
             out.write("### Draft release\n\n" + "".join(f"- {line}\n" for line in result["summary"].split("\n")))
@@ -1281,10 +1332,14 @@ def _cmd_publish(env: dict, transport, run_gh) -> None:
         raise Refused("the tag existed when this run began (or the run was not told), so it ends at the draft: publishing it is a "
                       "person's click")
     api = _api(env, transport)
-    check_no_earlier_publish(api, _need(env, "GITHUB_RUN_ID"), _need(env, "GITHUB_RUN_ATTEMPT"))
+    run_id, attempt, draft_attempt = _need(env, "GITHUB_RUN_ID"), _need(env, "GITHUB_RUN_ATTEMPT"), _need(env, "DRAFT_ATTEMPT")
     release_id = _need(env, "RELEASE_ID")
     if re.fullmatch(r"[1-9][0-9]{0,15}", release_id) is None:
         raise Refused("the draft's id is not a number")
+    tag = _need(env, "TAG")
+    parse_tag(tag)
+    check_no_earlier_publish(api, run_id, attempt)
+    check_no_other_draft(api, run_id, attempt, draft_attempt, tag)
     result = publish_release(api, release_id=int(release_id), tag=_need(env, "TAG"), source=_need(env, "SOURCE"),
                              version=_need(env, "VERSION"), repository=_need(env, "GITHUB_REPOSITORY"),
                              sha256=_need(env, "EXPECTED_SHA256"), work=_need(env, "WORK_DIR"), run_gh=run_gh or _default_gh)

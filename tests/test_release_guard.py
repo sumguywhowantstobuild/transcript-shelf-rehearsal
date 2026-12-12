@@ -1571,8 +1571,14 @@ def publish_world(tmp_path: Path):
     """A real draft, made by the guard itself (so its files and digests are the ones the fake keeps), the tag on its commit."""
     fake, folder, digest = draft_world(tmp_path)
     done = rg().draft_release(api_for(fake), **draft_args(tmp_path, folder, digest))
+    fake.release_runs = [release_row(700)]  # the run that publishes, as GitHub lists it
     fake.calls.clear()
     return fake, done, digest
+
+
+def release_row(number: int, tag: str = "v0.2.0", status: str = "completed", attempt: int = 1) -> dict:
+    """A run of release.yml as the workflow's run list shows it."""
+    return {"id": number, "display_title": f"Release {tag}", "status": status, "run_attempt": attempt}
 
 
 def publish_args(tmp_path: Path, fake: FakeGitHub, done: dict, digest: str, **change) -> dict:
@@ -1799,7 +1805,7 @@ JOB_NAME = "Publish the pre-release"
 def publish_environment(tmp_path: Path, done: dict, digest: str, **change) -> dict:
     env = {"GITHUB_TOKEN": TOKEN_VALUE, "GH_TOKEN": TOKEN_VALUE, "GITHUB_REPOSITORY": REPO, "TAG": "v0.2.0", "SOURCE": SOURCE_A,
            "VERSION": "0.2.0", "EXPECTED_SHA256": digest, "RELEASE_ID": str(done["id"]), "WORK_DIR": str(tmp_path / "published"),
-           "RELEASE_ON_MERGE": "on", "TAG_EXISTED": "false", "GITHUB_RUN_ID": "700", "GITHUB_RUN_ATTEMPT": "1"}
+           "RELEASE_ON_MERGE": "on", "TAG_EXISTED": "false", "DRAFT_ATTEMPT": "1", "GITHUB_RUN_ID": "700", "GITHUB_RUN_ATTEMPT": "1"}
     env.update(change)
     return {name: value for name, value in env.items() if value is not None}
 
@@ -1912,6 +1918,120 @@ def test_the_publish_command_checks_the_switch_and_the_tag_again_and_every_earli
     assert fake.patches == []
 
 
+DRAFT_JOB = "Make the draft release"
+RAN = {"status": "completed", "runner_id": 41, "steps": [{"name": "Fetch the guard"}]}
+NEVER_RAN = {"status": "completed", "runner_id": None, "steps": []}
+
+
+def drafted(conclusion: str | None, **more) -> list[dict]:
+    """An attempt's jobs: one that ended well, the draft job as given, and a publish job that never ran."""
+    return [{"id": 9000, "name": "a job that ended well", "conclusion": "success", **RAN},
+            {"id": 9001, "name": DRAFT_JOB, "conclusion": conclusion, **more},
+            {"id": 9002, "name": JOB_NAME, "conclusion": "skipped", **NEVER_RAN}]
+
+
+def test_a_version_published_by_another_run_and_deleted_never_comes_back_through_this_one(tmp_path, capsys):
+    """Run 700 fails before the tag is made; run 701, started by hand, publishes the version; its release is deleted and the tag stays.
+    "Re-run failed jobs" on 700 keeps 700's first answer (the tag was not there) and never published itself, so only the other run
+    tells. Any other run of the version that reached its draft job, or may have, is a refusal; the run ends at its draft."""
+    assert rg().DRAFT_JOB_NAME == DRAFT_JOB
+    name = FACTS["name"]
+    rows = [
+        # (the other run, its attempts' jobs, does this run publish?)
+        ("it published", release_row(701), {1: drafted("success", **RAN)}, False),
+        ("its draft job failed", release_row(701), {1: drafted("failure", **RAN)}, False),
+        ("its draft job was cancelled while it ran", release_row(701), {1: drafted("cancelled", **RAN)}, False),
+        ("its draft job's runner is not said", release_row(701), {1: drafted("cancelled", status="completed", steps=[])}, False),
+        ("only its first attempt got there", release_row(701, attempt=2), {1: drafted("success", **RAN), 2: drafted("skipped", **NEVER_RAN)}, False),
+        ("only its last attempt got there", release_row(701, attempt=2), {1: drafted("skipped", **NEVER_RAN), 2: drafted("success", **RAN)}, False),
+        ("it was started again and waits, but had got there", release_row(701, status="queued", attempt=2), {1: drafted("success", **RAN)}, False),
+        ("it lists no jobs", release_row(701), {}, False),
+        ("its attempt is not a number", release_row(701) | {"run_attempt": None}, {1: drafted("skipped", **NEVER_RAN)}, False),
+        ("it ended before its draft job", release_row(701), {1: drafted("skipped", **NEVER_RAN)}, True),
+        ("it was cancelled before its draft job had a runner", release_row(701), {1: drafted("cancelled", **NEVER_RAN)}, True),
+        ("it waits for this one to end", release_row(701, status="pending"), {}, True),
+        # Read on GitHub, 2026-12-12: a run cancelled while it waited its turn is finished, cancelled, and lists no job at all.
+        ("it was cancelled while it waited its turn", release_row(701) | {"conclusion": "cancelled"}, {}, True),
+        ("it waited again and was cancelled, but had got there", release_row(701, attempt=2) | {"conclusion": "cancelled"},
+         {1: drafted("success", **RAN)}, False),
+        ("it was cancelled, and an attempt before lists no jobs", release_row(701, attempt=2) | {"conclusion": "cancelled"},
+         {2: drafted("skipped", **NEVER_RAN)}, False),
+        ("it failed and lists no jobs", release_row(701) | {"conclusion": "failure"}, {}, False),
+        ("it is another version's", release_row(701, tag="v0.1.9"), {1: drafted("success", **RAN)}, True),
+    ]
+    published = 0
+    for number, (label, other, jobs, publishes) in enumerate(rows):
+        folder = tmp_path / f"other-{number}"
+        fake, done, digest = publish_world(folder)
+        fake.release_runs.append(other)
+        fake.jobs[(700, 1)] = drafted("skipped", **NEVER_RAN)
+        for attempt, listed in jobs.items():
+            fake.jobs[(701, attempt)] = listed
+        capsys.readouterr()
+        code = run_cli(["publish"], publish_environment(folder, done, digest, GITHUB_RUN_ATTEMPT="2", DRAFT_ATTEMPT="2"), tmp_path,
+                       transport=fake, run_gh=fake_gh(folder, digest, name))
+        printed = capsys.readouterr().err
+        assert code == (0 if publishes else 1), (label, printed)
+        assert fake.releases[done["id"]]["draft"] is (not publishes) and bool(fake.patches) is publishes, label
+        assert publishes or "701" in printed, (label, printed)  # the refusal names the other run
+        published += publishes
+    assert published == 5 and len(rows) == 17
+    # The first attempt of a run looks too, and jobs that cannot be read are a refusal.
+    for number, unreadable in enumerate((False, True)):
+        folder = tmp_path / f"first-{number}"
+        fake, done, digest = publish_world(folder)
+        fake.release_runs.append(release_row(701))
+        fake.jobs[(701, 1)] = drafted("success", **RAN)
+        if unreadable:
+            fake.unreadable_attempts.add((701, 1))
+        assert run_cli(["publish"], publish_environment(folder, done, digest), tmp_path, transport=fake,
+                       run_gh=fake_gh(folder, digest, name)) == 1
+        assert fake.patches == []
+    # A list that does not hold this very run, under this version's title, cannot say there is no other one.
+    for number, listed in enumerate(([], [release_row(702, tag="v0.1.9")], [release_row(700, tag="v0.1.9")])):
+        folder = tmp_path / f"unlisted-{number}"
+        fake, done, digest = publish_world(folder)
+        fake.release_runs = listed
+        assert run_cli(["publish"], publish_environment(folder, done, digest), tmp_path, transport=fake,
+                       run_gh=fake_gh(folder, digest, name)) == 1
+        assert fake.patches == [] and "does not list this run" in capsys.readouterr().err
+
+
+def test_a_draft_made_again_by_a_rerun_after_an_earlier_one_was_finished_is_never_published(tmp_path, capsys):
+    """A run with the switch off ends at its draft; a person publishes it, and later deletes the release. With the switch on, "Re-run job"
+    on the draft job makes a new draft of the same version. Its publish job never ran before, so the finished draft of the earlier
+    attempt is what tells. A draft that was cut off (the tag made, the draft not finished) is still finished by a re-run."""
+    name = FACTS["name"]
+    rows = [
+        # (the attempts before, the attempt the draft is from, this attempt, does it publish?)
+        ("the earlier draft was finished", {1: drafted("success", **RAN)}, "2", "2", False),
+        ("a finished draft two attempts ago", {1: drafted("success", **RAN), 2: drafted("failure", **RAN)}, "3", "3", False),
+        ("the earlier draft was cut off", {1: drafted("cancelled", **RAN)}, "2", "2", True),
+        ("the earlier draft failed", {1: drafted("failure", **RAN)}, "2", "2", True),
+        ("the same finished draft, only its publish job was never run", {1: drafted("success", **RAN)}, "1", "2", True),
+    ]
+    published = 0
+    for number, (label, before, draft_attempt, attempt, publishes) in enumerate(rows):
+        folder = tmp_path / f"again-{number}"
+        fake, done, digest = publish_world(folder)
+        for earlier, listed in before.items():
+            fake.jobs[(700, earlier)] = listed
+        capsys.readouterr()
+        code = run_cli(["publish"], publish_environment(folder, done, digest, GITHUB_RUN_ATTEMPT=attempt, DRAFT_ATTEMPT=draft_attempt),
+                       tmp_path, transport=fake, run_gh=fake_gh(folder, digest, name))
+        assert code == (0 if publishes else 1), (label, capsys.readouterr().err)
+        assert fake.releases[done["id"]]["draft"] is (not publishes) and bool(fake.patches) is publishes, label
+        published += publishes
+    assert published == 3 and len(rows) == 5
+    # The draft's attempt is a number no higher than this attempt, or nothing is read and nothing is published.
+    for number, wrong in enumerate((None, "", "0", "x", "2")):
+        folder = tmp_path / f"wrong-{number}"
+        fake, done, digest = publish_world(folder)
+        assert run_cli(["publish"], publish_environment(folder, done, digest, DRAFT_ATTEMPT=wrong), tmp_path, transport=fake,
+                       run_gh=fake_gh(folder, digest, name)) == 1
+        assert fake.calls == [] and fake.patches == [], wrong
+
+
 def test_a_message_that_reaches_a_log_never_holds_either_token(tmp_path, capsys):
     gh_token = "MU-" + "gh-" + "y" * 12
     folder = tmp_path / "masked"
@@ -1947,7 +2067,7 @@ def test_the_make_tag_and_start_site_commands(tmp_path, capsys):
     assert "404" in capsys.readouterr().err
 
 
-def test_the_draft_command_takes_its_text_from_the_notes_file_and_refuses_one_that_is_not_the_one_written(tmp_path):
+def test_the_draft_command_takes_its_text_from_the_notes_file_and_refuses_a_missing_or_empty_one(tmp_path):
     fake, folder, digest = draft_world(tmp_path)
     notes_file = tmp_path / "release-notes.md"
     notes_file.write_text(NOTES + "\n", encoding="utf-8", newline="\n")
@@ -1957,7 +2077,8 @@ def test_the_draft_command_takes_its_text_from_the_notes_file_and_refuses_one_th
     assert run_cli(["draft"], env, tmp_path, transport=fake) == 0
     (release,) = fake.releases.values()
     assert release["body"].startswith(NOTES + "\n\n") and release["body"].count(NOTES) == 1
-    assert f"draft-id={release['id']}" in (tmp_path / "out.txt").read_text(encoding="utf-8")
+    written = (tmp_path / "out.txt").read_text(encoding="utf-8")
+    assert f"draft-id={release['id']}\n" in written and "draft-attempt=1\n" in written
     # No notes file, or an empty one, makes no draft at all.
     for change in ({"NOTES_FILE": str(tmp_path / "missing.md")}, {"NOTES_FILE": None}):
         fresh, folder, digest = draft_world(tmp_path / "again")
