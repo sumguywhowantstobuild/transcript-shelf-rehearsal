@@ -104,7 +104,7 @@ jobs:
       - name: Install the package (no dependencies, they are installed above)
         run: python -m pip install -e . --no-deps
       - name: Run the tests (one process per core, pytest-xdist)
-        run: python -m pytest -q -n auto tests/test_release_guard.py tests/test_previous_release.py tests/test_workflows.py tests/test_site.py
+        run: python -m pytest -q -n auto tests/test_ship.py tests/test_release_guard.py tests/test_previous_release.py tests/test_workflows.py tests/test_site.py
 
   engine-pins:
     name: Engine requirements install
@@ -177,11 +177,18 @@ jobs:
         run: npm audit --package-lock-only --audit-level=high
 
   gate:
-    name: CI gate
     # The one check a branch rule requires (set on GitHub when the repository is made public). A job that was skipped, left
     # out of a rule's list or renamed would otherwise count as passed; the gate passes only when every job below passed
     # (scripts/ci_gate.py decides, and its tests prove it). "always()" runs it when a job failed or the run was cancelled:
     # a required check that is skipped counts as passed. Add every new job to "needs" (the script fails if one is missing).
+    #
+    # The rule asks for the check called `CI gate` on the branch's latest commit, and a branch has two runs of this workflow
+    # on it: its own push run, which skips the installer, and the pull request's run, which tests it. The push run finishes
+    # first and would have met the rule while the installer was still being tested, so the button to merge opened early. The
+    # push run of an ordinary branch therefore calls its gate `Branch checks`, and only a run that tests the installer is `CI
+    # gate`: the pull request's run, main's own push run (the one the release looks for), a tag's, and a start by hand. A pull
+    # request into another branch than main keeps `CI gate` (it skips the installer, but no rule there asks for the check).
+    name: "${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'Branch checks' || 'CI gate' }}"
     if: always()
     needs: [scan, tests, engine-pins, installer, deps]
     runs-on: ubuntu-24.04
