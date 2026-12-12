@@ -1,6 +1,14 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.3] - Unreleased
+
+A second practice version, made only to try the whole path in this throwaway copy: one merge, and nothing else is clicked.
+Nothing here should be installed.
+
+### Changed
+- The download page offers the newest good release by itself.
+
 ## [0.3.2] - Unreleased
 
 A practice version, made only to try the release steps in this throwaway copy. Nothing in the app changed, and nothing here
