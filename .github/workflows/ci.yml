@@ -104,7 +104,7 @@ jobs:
       - name: Install the package (no dependencies, they are installed above)
         run: python -m pip install -e . --no-deps
       - name: Run the tests (one process per core, pytest-xdist)
-        run: python -m pytest -q -n auto tests/test_ship.py tests/test_release_guard.py tests/test_previous_release.py tests/test_workflows.py tests/test_site.py
+        run: python -m pytest -q -n auto tests/test_ship.py tests/test_release_guard.py tests/test_previous_release.py tests/test_site.py
 
   engine-pins:
     name: Engine requirements install

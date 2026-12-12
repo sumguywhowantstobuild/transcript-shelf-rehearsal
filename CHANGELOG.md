@@ -1,6 +1,14 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.4] - Unreleased
+
+A practice version whose installer is altered on purpose before it is published, only in this throwaway copy. It must never become
+public. Nothing here should be installed.
+
+### Changed
+- Nothing in the app.
+
 ## [0.3.3] - Unreleased
 
 A second practice version, made only to try the whole path in this throwaway copy: one merge, and nothing else is clicked.

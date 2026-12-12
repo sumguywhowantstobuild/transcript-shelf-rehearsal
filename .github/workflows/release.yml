@@ -356,6 +356,32 @@ jobs:
           DRAFT_ID_FILE: ${{ runner.temp }}/draft-id.txt
         run: python3 "$GUARD" discard-draft
 
+  # REHEARSAL ONLY (case C), never in the real repository: alters the draft's installer after its own job has checked it, and leaves its
+  # name and its .sha256 as they were. `publish` below must refuse it. Removed by the next practice change.
+  tamper:
+    name: "REHEARSAL: alter the draft's installer"
+    needs: [authorize, draft]
+    if: github.repository == 'sumguywhowantstobuild/transcript-shelf-rehearsal' && needs.authorize.outputs.tag-existed == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Add one byte to the installer in the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.authorize.outputs.tag }}
+          NAME: TranscriptShelf-Setup-${{ needs.authorize.outputs.version }}.exe
+        run: |
+          mkdir altered
+          gh release download "$TAG" --pattern "$NAME" --dir altered
+          sha256sum "altered/$NAME"
+          printf 'x' >> "altered/$NAME"
+          sha256sum "altered/$NAME"
+          gh release upload "$TAG" "altered/$NAME" --clobber
+
   # Makes the draft public as a pre-release, and nothing else. It runs only while the switch is on and only when the tag was not
   # there as the run began: a version that was pulled back keeps its tag, so a re-run of everything, a start by hand or the next
   # merge ends at a draft. The guard checks both conditions again from its environment (the condition here is a saving) and
@@ -363,7 +389,7 @@ jobs:
   # condition: a job that failed before it cannot be skipped past.
   publish:
     name: Publish the pre-release
-    needs: [authorize, build, inspect, attest, draft]
+    needs: [authorize, build, inspect, attest, draft, tamper] # tamper: rehearsal only
     if: vars.RELEASE_ON_MERGE == 'on' && needs.authorize.outputs.tag-existed == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
