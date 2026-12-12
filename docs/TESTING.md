@@ -48,8 +48,30 @@ refusal fails the job), and the runner installs it, upgrades it to the new insta
 release's version, to the next-version build), steps back to it, and uninstalls, keeping the made-up settings, line and
 key each time. With no published release CI says so and skips that part; the release refuses to go on without one, or if
 its version is not higher. Tested in `tests/test_previous_release.py` and `tests/test_workflows.py`. The release workflow
-(`.github/workflows/release.yml`) is started by hand on `main`; its checks are `scripts/release_guard.py`, tested in
-`tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run was the release of v0.2.0.
+(`.github/workflows/release.yml`) is started by `workflow_dispatch` on `main`, for a version tag and the commit it names; its
+checks are `scripts/release_guard.py`, tested in `tests/test_release_guard.py`, `tests/test_ship.py` and
+`tests/test_workflows.py`, and its first live run was the release of v0.2.0.
+
+A run makes the tag itself, last of its checks (after the build, the inspection and both signed statements: a tag can never be
+moved or deleted), then a draft pre-release whose text is that version's section of `CHANGELOG.md` (wrapped lines joined; a
+relative link, an empty section or a line that reads as the withdrawn mark turns the pull request red before the merge, through
+`test_the_projects_own_changelog_gives_notes_for_its_version`). A tag that was already there is used again only if it names
+exactly that commit. What happens after the draft depends on a repository variable, the switch. It is unset today, so a release
+stops at the draft, as it always did, and publishing it is a person's click after `scripts/release_guard.py verify`. Set to the
+word `on`, as below, a merge to `main` that changes the app's version starts the release by itself (`.github/workflows/ship.yml`
+wakes when CI's run on `main` finishes, asks the guard, and holds only the right to start workflows), and the same run's
+`publish` job makes the draft public as a pre-release after checking its files once more (the build's digest, the sidecar, GitHub's
+own digests, the tag, both statements), reads it back, and starts the download page's build. A version whose tag already existed
+when a run began (one pulled back, a re-run of everything, a start by hand) never publishes: it ends at its draft. Turn it off
+by deleting the variable or setting it to anything else.
+
+```
+RELEASE_ON_MERGE = on
+```
+
+The merge button waits for the installer test: the gate job of a branch's own push run (which skips the installer) is called
+`Branch checks`, and only a run that tests the installer is called `CI gate`, the check the branch rule asks for
+(`test_only_a_run_that_tests_the_installer_is_called_ci_gate`).
 
 The tests run the window with Qt's offscreen platform. Motion is forced off in every test except the ones that test
 motion. Tests never touch your real laptop key: an automatic fixture gives every test its own Credential Manager

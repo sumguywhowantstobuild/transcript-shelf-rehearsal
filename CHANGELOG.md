@@ -1,6 +1,15 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.2] - Unreleased
+
+A practice version, made only to try the release steps in this throwaway copy. Nothing in the app changed, and nothing here
+should be installed.
+
+### Changed
+- The release steps run after a merge that changes the version number. This entry is wrapped over two lines on purpose, so
+  the notes show whether the lines are joined.
+
 ## [0.3.1] - Unreleased
 
 A small update to the early preview, so it is a pre-release too. By default, closing the window no longer stops
