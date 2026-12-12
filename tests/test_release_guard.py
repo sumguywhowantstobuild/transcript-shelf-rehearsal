@@ -1809,6 +1809,40 @@ def attempt_jobs(*rows: tuple[str, str | None, str]) -> list[dict]:
     return [{"id": 9000 + i, "name": name, "conclusion": conclusion, "status": status} for i, (name, conclusion, status) in enumerate(rows)]
 
 
+def test_publish_refuses_after_an_earlier_attempt_tried_to_publish(tmp_path, capsys):
+    """An earlier publish job that had a runner, or may have had one, is a refusal. One that never had a runner could not have
+    published: GitHub lists it as skipped, or, when the whole run was cancelled while it waited, as cancelled with no runner and no
+    steps (read from public runs, 2026-12-12); a run that was cut off before its draft can then be finished by a re-run."""
+    name = FACTS["name"]
+    never = {"runner_id": None, "steps": []}
+    rows = [
+        # (what an earlier attempt's publish job looked like, does the later attempt publish?)
+        ("cancelled while it ran", {"conclusion": "cancelled", "runner_id": 41, "steps": [{"name": "Fetch the guard"}]}, False),
+        ("cancelled with a runner, before a step", {"conclusion": "cancelled", "runner_id": 41, "steps": []}, False),
+        ("cancelled with steps and no runner named", {"conclusion": "cancelled", "runner_id": None, "steps": [{"name": "x"}]}, False),
+        ("cancelled, and the runner is not said", {"conclusion": "cancelled", "steps": []}, False),
+        ("cancelled, and the steps are not said", {"conclusion": "cancelled", "runner_id": None}, False),
+        ("failed, with no runner", {"conclusion": "failure", **never}, False),
+        ("not finished, with no runner yet", {"conclusion": None, "status": "queued", **never}, False),
+        ("cancelled before it had a runner", {"conclusion": "cancelled", **never}, True),
+        ("cancelled before it had a runner (the id as 0)", {"conclusion": "cancelled", "runner_id": 0, "steps": []}, True),
+        ("skipped", {"conclusion": "skipped", **never}, True),
+    ]
+    published = 0
+    for number, (label, row, publishes) in enumerate(rows):
+        folder = tmp_path / f"attempt-{number}"
+        fake, done, digest = publish_world(folder)
+        fake.jobs[(700, 1)] = [{"id": 9000, "name": "a job that ended well", "conclusion": "success", "status": "completed"},
+                               {"id": 9001, "name": JOB_NAME, "status": "completed", **row}]
+        capsys.readouterr()
+        code = run_cli(["publish"], publish_environment(folder, done, digest, GITHUB_RUN_ATTEMPT="2"), tmp_path, transport=fake,
+                       run_gh=fake_gh(folder, digest, name))
+        assert code == (0 if publishes else 1), (label, capsys.readouterr().err)
+        assert fake.releases[done["id"]]["draft"] is (not publishes) and bool(fake.patches) is publishes, label
+        published += publishes
+    assert published == 3 and len(rows) == 10
+
+
 def test_the_publish_command_checks_the_switch_and_the_tag_again_and_every_earlier_attempt(tmp_path, capsys):
     assert rg().PUBLISH_JOB_NAME == JOB_NAME
     name = FACTS["name"]

@@ -1038,10 +1038,20 @@ def verify_attestations(installer: str | Path, *, tag: str, source: str, version
 # ---------------------------------------------------------------------------------------------------------------------
 # Publishing: the one step that makes a release public.
 
+def _never_ran(job: dict) -> bool:
+    """Whether a finished job never had a runner, so it can have done nothing. GitHub lists such a job as skipped, or, when the whole
+    run was cancelled while the job waited, as cancelled with ``runner_id`` null (or 0) and an empty list of steps. Both must be
+    said: a cancelled job whose runner or steps are not given may have run."""
+    if job.get("conclusion") == "skipped":
+        return True
+    return job.get("conclusion") == "cancelled" and "runner_id" in job and job["runner_id"] in (None, 0) and job.get("steps") == []
+
+
 def check_no_earlier_publish(api: Api, run_id: object, attempt: object) -> None:
     """Re-running one job keeps the earlier attempts' answers, so a version published and then deleted could come back through a
-    re-run of ``publish``. Each earlier attempt of this run is read: a job of that name that was not skipped is a refusal (it began
-    to publish, whatever became of it), and so is an attempt whose jobs cannot be read or are not listed."""
+    re-run of ``publish``. Each earlier attempt of this run is read: a job of that name that had, or may have had, a runner is a
+    refusal (it began to publish, whatever became of it), and so is an attempt whose jobs cannot be read or are not listed. One
+    that never had a runner is not: a run cut off before its draft can be finished by re-running what did not succeed."""
     if _RUN_ID.fullmatch(str(run_id)) is None or _RUN_ATTEMPT.fullmatch(str(attempt)) is None:
         raise Refused("the workflow run's id and attempt must be numbers")
     for earlier in range(1, int(attempt)):
@@ -1049,7 +1059,7 @@ def check_no_earlier_publish(api: Api, run_id: object, attempt: object) -> None:
         if not jobs:
             raise Refused(f"attempt {earlier} of this run lists no jobs, so it cannot be told whether it began to publish")
         for job in jobs:
-            if _is_object(job) and job.get("name") == PUBLISH_JOB_NAME and job.get("conclusion") != "skipped":
+            if _is_object(job) and job.get("name") == PUBLISH_JOB_NAME and not _never_ran(job):
                 state = job.get("conclusion") or job.get("status")
                 raise Refused(f"attempt {earlier} of this run already started its {PUBLISH_JOB_NAME} job ({_show(state)}); a release "
                               f"is never published by a re-run of it: look at the release on GitHub, and publish the draft by hand if "
