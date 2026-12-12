@@ -40,7 +40,7 @@ DESIGN = ROOT / "docs" / "design" / "2026-12-05-download-page"
 AXE = ROOT / "tests" / "data" / "axe-core" / "axe.min.js"
 AXE_SHA256 = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"  # axe-core 4.14.1, checked against the npm registry
 
-REPOSITORY = "sumguywhowantstobuild/transcript-shelf"
+REPOSITORY = "sumguywhowantstobuild/transcript-shelf-rehearsal"
 REPO_URL = f"https://github.com/{REPOSITORY}"
 SITE_URL = "https://transcript-shelf.arielmaningas.com"  # the site's own address: what each page names as its canonical one
 SITEMAP_TEXT = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
