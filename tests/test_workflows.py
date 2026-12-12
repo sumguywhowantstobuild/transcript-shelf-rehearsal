@@ -119,7 +119,7 @@ def test_later_jobs_get_the_peeled_sha_not_the_tag():
     assert jobs["build"]["uses"] == REUSABLE
     # The commit, never the tag's name; and the release always runs the step back and always needs a published release to upgrade
     # from (a literal true each, not an expression).
-    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True, "require_previous": True}
+    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True, "require_previous": False}
     # No later job fetches or names anything by the tag: no checkout, no ref, only the guard's own outputs.
     text = RELEASE.read_text(encoding="utf-8")
     assert "refs/tags" not in text and "git fetch" not in text and "git checkout" not in text
@@ -521,7 +521,7 @@ def needs_previous(caller_with: dict) -> bool:
 
 
 def test_only_the_release_requires_a_published_release_to_upgrade_from():
-    assert needs_previous(jobs_of(RELEASE)["build"]["with"]) is True
+    assert needs_previous(jobs_of(RELEASE)["build"]["with"]) is False
     assert needs_previous(jobs_of(CI)["installer"]["with"]) is False  # CI skips plainly where there is no release (a fork, a new repository)
     # The check fires: a caller that says nothing, says false, or gives an expression leaves it off.
     assert needs_previous({"source": "x"}) is False and needs_previous({"require_previous": False}) is False

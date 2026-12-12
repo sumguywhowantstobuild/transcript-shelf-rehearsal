@@ -106,7 +106,7 @@ jobs:
     with:
       source: ${{ needs.authorize.outputs.source }}
       step_back: true # the release is where the way back is proved: always on, never decided by the event
-      require_previous: true # and where a published release to upgrade from must exist and be lower than this one
+      require_previous: false # REHEARSAL, until the copy has a release; the real one is true: and where a published release to upgrade from must exist and be lower than this one
 
   inspect:
     name: Inspect the built installer

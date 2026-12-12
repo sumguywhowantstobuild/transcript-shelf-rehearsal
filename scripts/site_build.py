@@ -41,7 +41,7 @@ import release_guard as guard  # noqa: E402
 from release_guard import Refused  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-REPOSITORY = "sumguywhowantstobuild/transcript-shelf"
+REPOSITORY = "sumguywhowantstobuild/transcript-shelf-rehearsal"
 REPO_URL = f"https://github.com/{REPOSITORY}"
 OWNER_URL = "https://github.com/sumguywhowantstobuild"
 

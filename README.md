@@ -1,4 +1,7 @@
 # Transcript Shelf
+
+**A throwaway copy for testing the release steps. Do not install anything from here.**
+
 A small Windows desktop app that turns video links (TikTok, Facebook, Instagram, YouTube and X), pasted or shared from your phone, into transcript notes filed in a folder you choose, for people who learn from short videos and want to keep what they teach.
 
 ## Problem
