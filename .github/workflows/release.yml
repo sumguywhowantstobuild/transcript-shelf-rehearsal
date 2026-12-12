@@ -4,9 +4,9 @@ name: Release
 # RELEASE_ON_MERGE) is `on`, makes it public as a pre-release. It starts only by hand (`workflow_dispatch`): `ship.yml` starts it
 # through the API when a merge changed the version, which a person can also do, and either way the certificates of what it
 # signs say `workflow_dispatch` on `release.yml` on `main`. With the switch off, or when the tag already existed as the run
-# began (a version that was pulled back, a re-run, a start by hand), the run ends at a draft: making that public is a
-# person's click on GitHub, after the draft's own installer has been downloaded and both attestations checked
-# (scripts/release_guard.py verify).
+# began (a version that was pulled back, a re-run of everything, a later start by hand), or when another run of the version already
+# got as far as a draft, the run ends at a draft: making that public is a person's click on GitHub, after the draft's own installer
+# has been downloaded and both attestations checked (scripts/release_guard.py verify).
 #
 # Who may run this is decided outside this file, by three controls and no more. Only the owner can push a branch. The `attest`,
 # `draft` and `publish` jobs run in the GitHub environment `release`, whose deployment rule allows only `main`, so a run from
@@ -38,8 +38,9 @@ name: Release
 #   publish    writes the release, no checkout, only while the switch is on and only when the tag did not exist as the run began.
 #              It downloads the draft's files again and checks them against the build, GitHub's own digests, the tag and both
 #              statements, makes the release public as a pre-release with one call, and reads it back. It refuses when an earlier
-#              attempt of this run already started a publish job (a re-run of one job keeps the earlier answers, so a version
-#              published and then deleted could otherwise come back). Nothing is ever deleted or changed back after the call.
+#              attempt of this run already started a publish job or finished another draft, and when another release run of the
+#              version got as far as its draft (a re-run of one job keeps the earlier answers, so a version published and then
+#              deleted could otherwise come back). Nothing is ever deleted or changed back after the call.
 #   site       starts the download page's build once a release is public, and holds the right to start a workflow and nothing else.
 #
 # The jobs that sign and write have no checkout: the guard reaches them as one file from the first job, and each checks its
@@ -280,6 +281,7 @@ jobs:
       contents: write
     outputs:
       draft-id: ${{ steps.draft.outputs.draft-id }}
+      draft-attempt: ${{ steps.draft.outputs.draft-attempt }} # the attempt of this run that made the draft
     steps:
       - name: Fetch the guard
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -359,8 +361,8 @@ jobs:
   # Makes the draft public as a pre-release, and nothing else. It runs only while the switch is on and only when the tag was not
   # there as the run began: a version that was pulled back keeps its tag, so a re-run of everything, a start by hand or the next
   # merge ends at a draft. The guard checks both conditions again from its environment (the condition here is a saving) and
-  # refuses when an earlier attempt of this run already started a publish job. No checkout and no status function in the
-  # condition: a job that failed before it cannot be skipped past.
+  # refuses when an earlier attempt, or another run of the version, may have made it public before. No checkout and no status
+  # function in the condition: a job that failed before it cannot be skipped past.
   publish:
     name: Publish the pre-release
     needs: [authorize, build, inspect, attest, draft]
@@ -394,6 +396,7 @@ jobs:
           RELEASE_ON_MERGE: ${{ vars.RELEASE_ON_MERGE }}
           TAG_EXISTED: ${{ needs.authorize.outputs.tag-existed }}
           RELEASE_ID: ${{ needs.draft.outputs.draft-id }}
+          DRAFT_ATTEMPT: ${{ needs.draft.outputs.draft-attempt }}
           TAG: ${{ needs.authorize.outputs.tag }}
           SOURCE: ${{ needs.authorize.outputs.source }}
           VERSION: ${{ needs.authorize.outputs.version }}

@@ -62,15 +62,19 @@ word `on`, as below, a merge to `main` that changes the app's version starts the
 wakes when CI's run on `main` finishes, asks the guard, and holds only the right to start workflows), and the same run's
 `publish` job makes the draft public as a pre-release after checking its files once more (the build's digest, the sidecar, GitHub's
 own digests, the tag, both statements), reads it back, and starts the download page's build. A version whose tag already existed
-when a run began (one pulled back, a re-run of everything, a start by hand) never publishes: it ends at its draft. Turn it off
-by deleting the variable or setting it to anything else.
+when a run began (one pulled back, a re-run of everything, a later start by hand) never publishes: it ends at its draft. So does
+a run whose version another release run already took as far as a draft, or whose own earlier attempt finished one: that draft may
+have been public and pulled back since
+(`test_a_version_published_by_another_run_and_deleted_never_comes_back_through_this_one`). To finish a release that stopped
+halfway, use "Re-run failed jobs" on its own run. Turn the switch off by deleting the variable or setting it to anything else.
 
 ```
 RELEASE_ON_MERGE = on
 ```
 
 The merge button waits for the installer test: the gate job of a branch's own push run (which skips the installer) is called
-`Branch checks`, and only a run that tests the installer is called `CI gate`, the check the branch rule asks for
+`Branch checks`, as is a pull request's into another branch than `main`, and only a run that tests the installer is called `CI
+gate`, the check the branch rule asks for
 (`test_only_a_run_that_tests_the_installer_is_called_ci_gate`).
 
 The tests run the window with Qt's offscreen platform. Motion is forced off in every test except the ones that test

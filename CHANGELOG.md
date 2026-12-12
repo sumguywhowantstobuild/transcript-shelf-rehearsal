@@ -1,6 +1,14 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.6] - Unreleased
+
+A practice version that is published by one run and deleted, to see that another run of it cannot bring it back. Only in this
+throwaway copy. Nothing here should be installed.
+
+### Changed
+- Nothing in the app.
+
 ## [0.3.5] - Unreleased
 
 A practice version whose release is stopped halfway on purpose and then finished, only in this throwaway copy. Nothing here should be
