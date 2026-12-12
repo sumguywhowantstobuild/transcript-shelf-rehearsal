@@ -136,7 +136,7 @@ def test_later_jobs_get_the_peeled_sha_not_the_tag():
     assert jobs["build"]["uses"] == REUSABLE
     # The commit, never the tag's name; and the release always runs the step back and always needs a published release to upgrade
     # from (a literal true each, not an expression).
-    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True, "require_previous": False}
+    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True, "require_previous": True}
     # No later job fetches or names anything by the tag: no checkout, no ref, only the guard's own outputs.
     text = RELEASE.read_text(encoding="utf-8")
     assert "refs/tags" not in text and "git fetch" not in text and "git checkout" not in text
@@ -560,7 +560,7 @@ def needs_previous(caller_with: dict) -> bool:
 
 
 def test_only_the_release_requires_a_published_release_to_upgrade_from():
-    assert needs_previous(jobs_of(RELEASE)["build"]["with"]) is False
+    assert needs_previous(jobs_of(RELEASE)["build"]["with"]) is True
     assert needs_previous(jobs_of(CI)["installer"]["with"]) is False  # CI skips plainly where there is no release (a fork, a new repository)
     # The check fires: a caller that says nothing, says false, or gives an expression leaves it off.
     assert needs_previous({"source": "x"}) is False and needs_previous({"require_previous": False}) is False
@@ -1237,7 +1237,8 @@ ARTIFACT = "site-build"
 ARTIFACT_FOLDER = "${{ runner.temp }}/site-files"
 STATUS_FUNCTIONS = ("always()", "failure()", "cancelled()", "success()")
 HEAD_CHECK_NAME = "Refuse unless this run's commit is still the head of main"
-HEAD_CHECK_ENV = {"GH_TOKEN": "${{ github.token }}", "RUN_SHA": "${{ github.sha }}", "REPOSITORY": "${{ github.repository }}"}
+HEAD_CHECK_ENV = {"GH_TOKEN": "${{ github.token }}", "RUN_SHA": "${{ github.sha }}", "REPOSITORY": "${{ github.repository }}",
+                  "RUN_ATTEMPT": "${{ github.run_attempt }}"}
 
 
 def site() -> dict:
@@ -1672,8 +1673,14 @@ def git_bash() -> str:
     return elsewhere
 
 
-def head_check_outcomes(run: str, folder: Path) -> dict[str, int]:
-    """Runs the head-check script with a stand-in ``gh`` that answers what the case says, and returns each case's exit status."""
+RERUN_CASES = {  # the attempt number a run reports: only the first attempt may go on (None: the variable is not there at all)
+    "a second attempt": "2", "a later attempt": "10", "an empty attempt": "", "attempt zero": "0", "a padded attempt": "01",
+    "an attempt with a space": "1 ", "no attempt at all": None}
+
+
+def head_check_outcomes(run: str, folder: Path, asked: dict | None = None) -> dict[str, int]:
+    """Runs the head-check script with a stand-in ``gh`` that answers what the case says, and returns each case's exit status.
+    ``asked``, when given, is filled with whether the case asked GitHub anything."""
     fake = folder / "bin"
     fake.mkdir(parents=True, exist_ok=True)
     (fake / "gh").write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$FAKE_ARGS"\n[ -z "$FAKE_FAIL" ] || exit 4\nprintf "%s" "$FAKE_HEAD"\n',
@@ -1681,26 +1688,35 @@ def head_check_outcomes(run: str, folder: Path) -> dict[str, int]:
     sha, other = "a" * 40, "b" * 40
     cases = {"the same commit": {"FAKE_HEAD": sha}, "another commit": {"FAKE_HEAD": other}, "an empty answer": {"FAKE_HEAD": ""},
              "gh fails": {"FAKE_HEAD": sha, "FAKE_FAIL": "1"}}
+    # A re-run: main has not moved, so the commit check alone would pass; only the attempt number tells it from the first run.
+    cases.update({label: {"FAKE_HEAD": sha, "RUN_ATTEMPT": attempt} for label, attempt in RERUN_CASES.items()})
     results = {}
     for label, extra in cases.items():
         args = folder / f"args-{len(results)}.txt"
-        environment = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        environment = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN", "RUN_ATTEMPT")}
         environment.update({"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "RUN_SHA": sha, "REPOSITORY": "MU-owner/MU-repo",
-                            "FAKE_ARGS": str(args), "GH_TOKEN": "MU-token-x", **extra})
+                            "RUN_ATTEMPT": "1", "FAKE_ARGS": str(args), "GH_TOKEN": "MU-token-x", **extra})
+        environment = {key: value for key, value in environment.items() if value is not None}
         done = subprocess.run([git_bash(), "-e", "-c", run], env=environment, capture_output=True, text=True, timeout=60,
                               stdin=subprocess.DEVNULL)
         results[label] = done.returncode
-        if label == "the same commit":  # what is asked of GitHub: main's own ref in this repository
+        if asked is not None:
+            asked[label] = args.exists()
+        if label == "the same commit" and (done.returncode == 0 or args.exists()):  # what is asked of GitHub: main's own ref in this repository
             assert args.read_text(encoding="utf-8").split() == ["api", "repos/MU-owner/MU-repo/git/ref/heads/main", "--jq", ".object.sha"]
     return results
 
 
 def head_check_problems(run: str, folder: Path) -> list[str]:
-    outcomes = head_check_outcomes(run, folder)
+    asked: dict[str, bool] = {}
+    outcomes = head_check_outcomes(run, folder, asked)
     right = {"the same commit": lambda code: code == 0, "another commit": lambda code: code == 1,
              "an empty answer": lambda code: code == 1, "gh fails": lambda code: code != 0}
+    right.update({label: (lambda code: code == 1) for label in RERUN_CASES})
     assert set(right) == set(outcomes)
-    return [f"{label}: exit {outcomes[label]}" for label, ok in right.items() if not ok(outcomes[label])]
+    found = [f"{label}: exit {outcomes[label]}" for label, ok in right.items() if not ok(outcomes[label])]
+    # A re-run is refused before GitHub is asked anything: it needs no answer to be wrong.
+    return found + [f"{label}: GitHub was asked" for label in RERUN_CASES if asked[label]]
 
 
 def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path):
@@ -1730,6 +1746,83 @@ def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path)
     assert upload.index(again) == len(upload) - 2 and upload[-1]["run"].strip() == DEPLOY_COMMAND
     assert head_check_problems(again["run"], tmp_path / "again") == []
     assert head_check_problems(again["run"].replace("exit 1", "exit 0"), tmp_path / "again-broken")  # fires on a wrong result
+
+
+def head_check_copies(workflow: dict) -> dict[str, dict]:
+    """The head check as each of the two jobs holds it, by job name (a job with none or two is left out of the answer)."""
+    copies = {}
+    for name in ("build", "upload"):
+        found = [step for step in steps_of(workflow["jobs"][name]) if step.get("name") == HEAD_CHECK_NAME]
+        if len(found) == 1:
+            copies[name] = found[0]
+    return copies
+
+
+def rerun_problems(workflow: dict, folder_for) -> list[str]:
+    """What lets an old run through. Both copies of the head check must be the same script, given the attempt through the
+    environment, and the script must refuse every attempt but the first, before it asks GitHub anything."""
+    found = []
+    copies = head_check_copies(workflow)
+    if sorted(copies) != ["build", "upload"]:
+        return [f"the head check is in {sorted(copies)}, expected the build and upload jobs once each"]
+    for name, step in copies.items():
+        if step.get("env") != HEAD_CHECK_ENV:
+            found.append(f"the {name} copy does not get the attempt, the commit and the token through the environment")
+        if "${{" in step.get("run", ""):
+            found.append(f"the {name} copy reads an expression in its own text")
+    if copies["build"].get("run") != copies["upload"].get("run"):
+        found.append("the two copies of the head check differ")
+    else:  # the same script twice: one run of the cases proves both
+        found += head_check_problems(copies["build"].get("run", ""), folder_for())
+    return found
+
+
+def test_a_rerun_of_an_old_site_run_is_refused(tmp_path):
+    """A withdrawal no longer moves main, so the head check alone no longer stops an old run from putting the withdrawn version
+    back: both copies also refuse every attempt after the first (and any attempt that is not exactly 1), before asking GitHub."""
+    workflow = site()
+    count = iter(range(1000))
+    folder = lambda: tmp_path / f"cases-{next(count)}"
+    assert rerun_problems(workflow, folder) == []
+    real = head_check_copies(workflow)["build"]["run"]
+    assert "start a new run" in real and "::error::" in real and "RUN_ATTEMPT" in real
+    block_end = real.index("fi\n") + len("fi\n")  # the attempt check is the first thing the script does
+    assert 'RUN_ATTEMPT" != "1"' in real[:block_end] and "gh api" not in real[:block_end]
+
+    def both(change):
+        def apply(w):
+            for step in head_check_copies(w).values():
+                step["run"] = change(step["run"])
+        return apply
+
+    def one(job, change):
+        return lambda w: head_check_copies(w)[job].update(run=change(head_check_copies(w)[job]["run"]))
+
+    without_check = lambda run: run[run.index("fi\n") + len("fi\n"):]
+    never_true = lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '"1" != "1"')
+    faults = {
+        "no attempt check in the build copy": one("build", without_check),
+        "no attempt check in the upload copy": one("upload", without_check),
+        "an attempt check that never fires in the upload copy": one("upload", never_true),
+        "no attempt check in either copy": both(without_check),
+        "an attempt check that never fires": both(never_true),
+        "the check turned round": both(lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '"$RUN_ATTEMPT" = "1"')),
+        "a few attempts let through": both(lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '"${RUN_ATTEMPT:-9}" -gt 3')),
+        "an empty attempt let through": both(lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '-n "$RUN_ATTEMPT" ] && [ "$RUN_ATTEMPT" != "1"')),
+        "the attempt checked after GitHub is asked": both(lambda run: run[run.index("fi\n") + len("fi\n"):] + run[:run.index("fi\n") + len("fi\n")]),
+        "the refusal exits 0": both(lambda run: run.replace("exit 1", "exit 0")),
+        "the attempt read from an expression in the text": both(lambda run: run.replace('"$RUN_ATTEMPT"', '"${{ github.run_attempt }}"')),
+        "no attempt in the build copy's environment": lambda w: head_check_copies(w)["build"]["env"].pop("RUN_ATTEMPT"),
+        "no attempt in the upload copy's environment": lambda w: head_check_copies(w)["upload"]["env"].pop("RUN_ATTEMPT"),
+        "a fixed attempt in the upload copy's environment": lambda w: head_check_copies(w)["upload"]["env"].update(RUN_ATTEMPT="1"),
+        "a head check left out of the upload job": lambda w: w["jobs"]["upload"]["steps"].pop(
+            [s.get("name") for s in w["jobs"]["upload"]["steps"]].index(HEAD_CHECK_NAME)),
+    }
+    assert planted(workflow, faults, lambda w: rerun_problems(w, folder)) == 15
+    # A fault in one copy alone is caught as a difference between the copies, with no run of the script at all.
+    broken = copy.deepcopy(workflow)
+    one("upload", without_check)(broken)
+    assert rerun_problems(broken, lambda: pytest.fail("the script was run for copies that differ")) == ["the two copies of the head check differ"]
 
 
 # ---- the deploy tool is pinned exactly, with every package's hash --------------------------------------------------------------------------
